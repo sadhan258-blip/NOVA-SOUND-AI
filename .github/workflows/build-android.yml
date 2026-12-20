@@ -1,5 +1,5 @@
 
-name: Build NOVA SOUND AI Android APK
+name: Build NOVA HUNTER AI Android APK
 
 on:
   push:
@@ -15,51 +15,47 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # 1. Checkout Repository
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      # 2. Setup Node.js
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "22"
 
-      # 3. Setup Java
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
 
-      # 4. Setup Android SDK
+      # FIXED ANDROID SDK SETUP
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: ""
 
-      # 5. Prepare HTML Assets
       - name: Prepare Web Assets
         run: |
           test -f index.html
           mkdir -p www
           cp index.html www/index.html
 
-      # 6. Initialize Node Project
       - name: Initialize Node Project
-        run: |
-          npm init -y
+        run: npm init -y
 
-      # 7. Install Capacitor
       - name: Install Capacitor
         run: |
-          npm install @capacitor/core @capacitor/cli @capacitor/android
+          npm install --no-audit --no-fund \
+            @capacitor/core \
+            @capacitor/cli \
+            @capacitor/android
 
-      # 8. Initialize Capacitor App
       - name: Initialize Capacitor
         run: |
-          npx cap init "NOVA SOUND AI" "com.novasoundai.app" --web-dir=www
+          npx cap init "NOVA HUNTER AI" "com.novahunterai.app" --web-dir=www
           npx cap add android
 
-      # 9. Configure Android Permissions
       - name: Configure Android Permissions
         run: |
           python3 - <<'PY'
@@ -86,23 +82,23 @@ jobs:
           path.write_text(manifest, encoding="utf-8")
           PY
 
-      # 10. Sync Capacitor
       - name: Sync Capacitor
-        run: |
-          npx cap sync android
+        run: npx cap sync android
 
-      # 11. Build Android APK
-      - name: Build Debug APK
+      - name: Build Android APK
         run: |
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      # 12. Upload APK
-      - name: Upload Android APK
+      - name: Verify APK
+        run: |
+          test -f android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: NOVA-SOUND-AI-Android-APK
+          name: NOVA-HUNTER-AI-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
