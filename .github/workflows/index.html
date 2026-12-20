@@ -1,300 +1,615 @@
-<!DOCTYPE html>
-<html lang="bn">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Night Acoustic Radar</title>
-  <style>
-    :root {
-      --bg: #05080f;
-      --panel: #0d1420;
-      --accent: #00e5ff;
-      --warn: #ffab00;
-      --text: #e2e8f0;
-      --muted: #64748b;
-      --border: #1e293b;
-    }
-    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-    html, body {
-      margin: 0;
-      padding: 0;
-      width: 100%;
-      height: 100%;
-      overflow: hidden;
-      background: var(--bg);
-      color: var(--text);
-      font-family: system-ui, -apple-system, sans-serif;
-    }
-    .app {
-      display: flex;
-      flex-direction: column;
-      height: 100vh;
-      padding: 12px;
-      gap: 10px;
-    }
-    .top {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 8px 12px;
-    }
-    .title { font-size: 0.95rem; font-weight: 700; color: var(--accent); letter-spacing: 0.5px; }
-    .db { font-family: monospace; font-size: 0.9rem; color: var(--warn); }
-    .radar-box {
-      position: relative;
-      flex: 1;
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      overflow: hidden;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-    canvas { width: 100%; height: 100%; display: block; }
-    .result-card {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 10px;
-      min-height: 76px;
-    }
-    .thumb {
-      width: 56px;
-      height: 56px;
-      border-radius: 8px;
-      background: #162032;
-      border: 1px solid var(--border);
-      object-fit: cover;
-      flex-shrink: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 1.5rem;
-    }
-    .info { flex: 1; overflow: hidden; }
-    .label { font-size: 0.95rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .meta { font-size: 0.78rem; color: var(--muted); margin-top: 3px; }
-    .controls { display: flex; flex-direction: column; gap: 8px; }
-    input {
-      width: 100%;
-      padding: 9px 10px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: var(--panel);
-      color: var(--text);
-      font-size: 0.82rem;
-    }
-    .btns { display: flex; gap: 8px; }
-    button {
-      flex: 1;
-      padding: 11px;
-      border-radius: 8px;
-      border: 0;
-      font-weight: 700;
-      font-size: 0.9rem;
-      cursor: pointer;
-    }
-    #startBtn { background: var(--accent); color: #041016; }
-    #stopBtn { background: #1e293b; color: var(--text); }
-    button:disabled { opacity: 0.45; }
-  </style>
-</head>
-<body>
-  <div class="app">
-    <div class="top">
-      <div class="title">NIGHT ACOUSTIC // RADAR</div>
-      <div class="db" id="dbText">-∞ dB</div>
-    </div>
+"use strict";
 
-    <div class="radar-box">
-      <canvas id="radar"></canvas>
-    </div>
+const $ = id => document.getElementById(id);
 
-    <div class="result-card">
-      <div class="thumb" id="thumbBox">🎧</div>
-      <div class="info">
-        <div class="label" id="labelText">প্রস্তুত — শুরু করুন বাটনে ট্যাপ করুন</div>
-        <div class="meta" id="metaText">মোড: লোকাল ফ্রিকোয়েন্সি + API সাপোর্ট</div>
-      </div>
-    </div>
+const STORAGE_KEY = "nova_hunter_api_url";
+const BRAIN_STORAGE_KEY = "nova_hunter_brain_url";
+const SILENCE_DB = -62;
+const TARGET_RATE = 16000;
+const API_TIMEOUT = 12000;
+const MAX_HISTORY = 20;
 
-    <div class="controls">
-      <input id="endpoint" type="url" placeholder="API URL (ঐচ্ছিক): https://your-api/v1/detect" />
-      <div class="btns">
-        <button id="startBtn">শুরু করুন</button>
-        <button id="stopBtn" disabled>বন্ধ</button>
-      </div>
-    </div>
-  </div>
+let audioCtx = null;
+let stream = null;
+let analyser = null;
+let source = null;
+let processor = null;
+let silentGain = null;
 
-  <script>
-    const canvas = document.getElementById("radar");
-    const ctx = canvas.getContext("2d");
-    const dbText = document.getElementById("dbText");
-    const labelText = document.getElementById("labelText");
-    const metaText = document.getElementById("metaText");
-    const thumbBox = document.getElementById("thumbBox");
-    const endpointEl = document.getElementById("endpoint");
-    const startBtn = document.getElementById("startBtn");
-    const stopBtn = document.getElementById("stopBtn");
+let running = false;
+let raf = null;
+let radarRAF = null;
+let apiTimer = null;
+let apiURL = "";
+let brainURL = "";
+let chunks = [];
+let bufferedSamples = 0;
+let sampleRate = 0;
+let apiBusy = false;
+let brainBusy = false;
+let abortController = null;
+let lastDb = -100;
+let lastPeakHz = 0;
+let lastDetection = 0;
 
-    let audioCtx, analyser, stream, processor, rafId, apiTimer;
-    let chunks = [];
+// NOVA AI Brain State (Short-term memory & pattern engine)
+const aiBrain = {
+  history: [],
+  lastSignature: "",
+  repeatCount: 0,
+  threatLevel: "CALM",
 
-    function resize() {
-      canvas.width = canvas.clientWidth;
-      canvas.height = canvas.clientHeight;
+  record(event) {
+    const now = Date.now();
+    const sig = `${event.label}|${event.direction || "NA"}`;
+    if (sig === this.lastSignature && now - lastDetection < 15000) {
+      this.repeatCount += 1;
+    } else {
+      this.lastSignature = sig;
+      this.repeatCount = 1;
     }
-    window.addEventListener("resize", resize);
-    resize();
+    this.history.unshift({ ...event, ts: now, repeatCount: this.repeatCount });
+    if (this.history.length > MAX_HISTORY) this.history.pop();
+  },
 
-    function drawIdle() {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      const cx = canvas.width / 2, cy = canvas.height / 2;
-      const r = Math.min(cx, cy) * 0.78;
-      ctx.strokeStyle = "#1e293b";
-      for (let i = 1; i <= 3; i++) {
-        ctx.beginPath();
-        ctx.arc(cx, cy, (r * i) / 3, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-    }
-    drawIdle();
+  assess(rawData, db, hz) {
+    const hour = new Date().getHours();
+    const isNight = hour < 6 || hour >= 18;
+    const label = typeof rawData?.label === "string" ? rawData.label : "Unknown Sound";
+    const conf = Number.isFinite(Number(rawData?.confidence)) ? Number(rawData.confidence) : null;
+    const dist = Number.isFinite(Number(rawData?.distance_m)) ? Number(rawData.distance_m) : null;
 
-    function classifyLocal(freqData, rmsDb) {
-      if (rmsDb < -52) return { icon: "🌙", name: "নিস্তব্ধ পরিবেশ", note: "কোনো উল্লেখযোগ্য শব্দ নেই" };
-      let maxVal = 0, maxIdx = 0;
-      for (let i = 0; i < freqData.length; i++) {
-        if (freqData[i] > maxVal) { maxVal = freqData[i]; maxIdx = i; }
-      }
-      const nyquist = audioCtx.sampleRate / 2;
-      const peakHz = Math.round((maxIdx / freqData.length) * nyquist);
+    let threat = "CALM";
+    let advice = isNight ? "রাতের স্বাভাবিক পরিবেশ পর্যবেক্ষণে আছে।" : "দিনের স্বাভাবিক শব্দ।";
 
-      if (peakHz < 180) return { icon: "🌀", name: "লো-ফ্রিকোয়েন্সি হাম/কম্পন", note: `Peak ~${peakHz} Hz (পাখা, ইঞ্জিন বা বাতাস)` };
-      if (peakHz < 900) return { icon: "👣", name: "ভারী শব্দ / কথা / নড়াচড়া", note: `Peak ~${peakHz} Hz` };
-      if (peakHz < 3000) return { icon: "🔔", name: "মধ্য-ফ্রিকোয়েন্সি অ্যালার্ট/ঘর্ষণ", note: `Peak ~${peakHz} Hz` };
-      return { icon: "🦗", name: "উচ্চ-ফ্রিকোয়েন্সি সূক্ষ্ম শব্দ", note: `Peak ~${peakHz} Hz (পোকামাকড়/পাখি/সিটি)` };
+    const lower = label.toLowerCase();
+    const isHighAlert =
+      lower.includes("footstep") ||
+      lower.includes("human") ||
+      lower.includes("dog") ||
+      lower.includes("predator") ||
+      lower.includes("door") ||
+      (dist !== null && dist < 5 && db > -35);
+
+    if (isHighAlert && isNight) {
+      threat = "ALERT";
+      advice = `রাতের কাছে (${dist !== null ? dist + "m" : "অজানা দূরত্ব"}) সক্রিয় শব্দ—সতর্ক থাকুন।`;
+    } else if (this.repeatCount >= 3) {
+      threat = "WATCH";
+      advice = `একই শব্দ "${label}" ${this.repeatCount} বার পুনরাবৃত্তি হয়েছে।`;
     }
 
-    function renderLoop() {
-      const freqData = new Uint8Array(analyser.frequencyBinCount);
-      analyser.getByteFrequencyData(freqData);
+    this.threatLevel = threat;
+    return {
+      label,
+      description: rawData?.description || advice,
+      confidence: conf,
+      direction: typeof rawData?.direction === "string" ? rawData.direction : "--",
+      distance_m: dist,
+      image_url: rawData?.image_url || "",
+      threat,
+      advice,
+      hz,
+      db
+    };
+  }
+};
 
-      const timeData = new Float32Array(analyser.fftSize);
-      analyser.getFloatTimeDomainData(timeData);
-      let sum = 0;
-      for (let i = 0; i < timeData.length; i++) sum += timeData[i] * timeData[i];
-      const rms = Math.sqrt(sum / timeData.length);
-      const db = Math.max(-90, 20 * Math.log10(Math.max(rms, 1e-5)));
-      dbText.textContent = `${db.toFixed(1)} dB`;
+const radar = $("radar");
+const rctx = radar.getContext("2d");
+const wave = $("wave");
+const wctx = wave.getContext("2d");
 
-      drawIdle();
-      const cx = canvas.width / 2, cy = canvas.height / 2;
-      const baseR = Math.min(cx, cy) * 0.35;
-      const bars = 64;
+function dayNight() {
+  const h = new Date().getHours();
+  const day = h >= 6 && h < 18;
 
-      ctx.strokeStyle = "#00e5ff";
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      for (let i = 0; i < bars; i++) {
-        const val = freqData[Math.floor((i / bars) * freqData.length)] / 255;
-        const angle = (i / bars) * Math.PI * 2 - Math.PI / 2;
-        const len = baseR + val * Math.min(cx, cy) * 0.45;
-        const x1 = cx + Math.cos(angle) * baseR;
-        const y1 = cy + Math.sin(angle) * baseR;
-        const x2 = cx + Math.cos(angle) * len;
-        const y2 = cy + Math.sin(angle) * len;
-        ctx.moveTo(x1, y1);
-        ctx.lineTo(x2, y2);
-      }
-      ctx.stroke();
+  document.body.classList.toggle("day", day);
+  if ($("mode")) $("mode").textContent = day ? "☀️ DAY" : "🌙 NIGHT";
+  if ($("clock")) $("clock").textContent = new Date().toLocaleString("bn-BD");
+}
 
-      if (!endpointEl.value.trim()) {
-        const res = classifyLocal(freqData, db);
-        thumbBox.textContent = res.icon;
-        labelText.textContent = res.name;
-        metaText.textContent = res.note;
-      }
+dayNight();
+setInterval(dayNight, 1000);
 
-      rafId = requestAnimationFrame(renderLoop);
+function cssVar(name) {
+  return getComputedStyle(document.body).getPropertyValue(name).trim();
+}
+
+function clearWave() {
+  if (!wave || !wctx) return;
+  const w = wave.clientWidth;
+  const h = wave.clientHeight;
+
+  wctx.clearRect(0, 0, w, h);
+  wctx.strokeStyle = cssVar("--grid");
+  wctx.beginPath();
+  wctx.moveTo(0, h / 2);
+  wctx.lineTo(w, h / 2);
+  wctx.stroke();
+}
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+  for (const [canvas, ctx] of [[radar, rctx], [wave, wctx]]) {
+    if (!canvas || !ctx) continue;
+    const rect = canvas.getBoundingClientRect();
+    canvas.width = Math.max(1, Math.round(rect.width * dpr));
+    canvas.height = Math.max(1, Math.round(rect.height * dpr));
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  clearWave();
+}
+
+window.addEventListener("resize", resize);
+resize();
+
+function drawRadar() {
+  if (!radar || !rctx) return;
+  const w = radar.clientWidth;
+  const h = radar.clientHeight;
+  const x = w / 2;
+  const y = h / 2;
+  const radius = Math.min(w, h) * 0.42;
+
+  rctx.clearRect(0, 0, w, h);
+  rctx.strokeStyle = cssVar("--grid");
+  rctx.lineWidth = 1;
+
+  for (let i = 1; i <= 4; i++) {
+    rctx.beginPath();
+    rctx.arc(x, y, (radius * i) / 4, 0, Math.PI * 2);
+    rctx.stroke();
+  }
+
+  rctx.beginPath();
+  rctx.moveTo(x - radius, y);
+  rctx.lineTo(x + radius, y);
+  rctx.moveTo(x, y - radius);
+  rctx.lineTo(x, y + radius);
+  rctx.stroke();
+
+  if (running) {
+    rctx.save();
+    rctx.translate(x, y);
+    rctx.rotate(Date.now() / 1800);
+
+    rctx.fillStyle = cssVar("--sweep");
+    rctx.beginPath();
+    rctx.moveTo(0, 0);
+    rctx.arc(0, 0, radius, -0.5, 0.5);
+    rctx.closePath();
+    rctx.fill();
+
+    rctx.restore();
+    radarRAF = requestAnimationFrame(drawRadar);
+  }
+}
+
+function startRadar() {
+  cancelAnimationFrame(radarRAF);
+  drawRadar();
+}
+
+function localAnalysis(freqData, db) {
+  if (db < SILENCE_DB) {
+    lastPeakHz = 0;
+    if (Date.now() - lastDetection > 6000) {
+      $("animal").textContent = "নিস্তব্ধ পরিবেশ";
+      $("description").textContent = "উল্লেখযোগ্য শব্দ পাওয়া যায়নি";
+    }
+    $("freq").textContent = "-- Hz";
+    return;
+  }
+
+  let max = 0;
+  let index = 0;
+  for (let i = 1; i < freqData.length; i++) {
+    if (freqData[i] > max) {
+      max = freqData[i];
+      index = i;
+    }
+  }
+
+  const hz = Math.round((index * sampleRate) / analyser.fftSize);
+  lastPeakHz = hz;
+  $("freq").textContent = hz + " Hz";
+
+  // API না থাকলে বা রেসপন্স না এলে শুধু লোকাল ফ্রিকোয়েন্সি হিন্ট দেখায়
+  if (!apiURL && Date.now() - lastDetection > 4000) {
+    if (hz < 180) {
+      $("animal").textContent = "Low Frequency Sound";
+      $("description").textContent = "বাতাস / কম্পন / ইঞ্জিন হতে পারে";
+    } else if (hz < 900) {
+      $("animal").textContent = "Mid Frequency Sound";
+      $("description").textContent = "শব্দের উৎস নিশ্চিত নয়";
+    } else if (hz < 3000) {
+      $("animal").textContent = "High-Mid Frequency";
+      $("description").textContent = "প্রাণী বা অন্য শব্দ হতে পারে";
+    } else {
+      $("animal").textContent = "High Frequency Sound";
+      $("description").textContent = "ঝিঁঝিঁ পোকা / পাখির শব্দ হতে পারে";
+    }
+  }
+}
+
+function render() {
+  if (!running || !analyser) return;
+
+  const time = new Float32Array(analyser.fftSize);
+  const freq = new Uint8Array(analyser.frequencyBinCount);
+
+  analyser.getFloatTimeDomainData(time);
+  analyser.getByteFrequencyData(freq);
+
+  let sum = 0;
+  for (let i = 0; i < time.length; i++) sum += time[i] * time[i];
+
+  const rms = Math.sqrt(sum / time.length);
+  const db = 20 * Math.log10(Math.max(rms, 0.000001));
+  lastDb = db;
+
+  $("db").textContent = db.toFixed(1) + " dBFS";
+  localAnalysis(freq, db);
+
+  const w = wave.clientWidth;
+  const h = wave.clientHeight;
+
+  wctx.clearRect(0, 0, w, h);
+  wctx.strokeStyle = cssVar("--accent");
+  wctx.lineWidth = 2;
+  wctx.beginPath();
+
+  const step = Math.max(1, Math.floor(time.length / Math.max(1, w)));
+  for (let i = 0; i < time.length; i += step) {
+    const x = (i / time.length) * w;
+    const y = ((1 - Math.max(-1, Math.min(1, time[i]))) * h) / 2;
+    if (i === 0) wctx.moveTo(x, y);
+    else wctx.lineTo(x, y);
+  }
+  wctx.stroke();
+
+  raf = requestAnimationFrame(render);
+}
+
+function showImage(url) {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== "https:") {
+      $("thumbWrap").textContent = "🐾";
+      return;
     }
 
-    startBtn.addEventListener("click", async () => {
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
-        });
-        audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
-        analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 1024;
-        const source = audioCtx.createMediaStreamSource(stream);
-        processor = audioCtx.createScriptProcessor(4096, 1, 1);
+    const wrap = $("thumbWrap");
+    const img = document.createElement("img");
+    img.alt = "Detected animal";
+    img.referrerPolicy = "no-referrer";
+    img.onerror = () => {
+      wrap.textContent = "🐾";
+    };
+    img.src = u.href;
+    wrap.replaceChildren(img);
+  } catch (_) {
+    $("thumbWrap").textContent = "🐾";
+  }
+}
 
-        processor.onaudioprocess = (e) => {
-          if (endpointEl.value.trim()) {
-            chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
-          }
-        };
+function showResult(thought) {
+  if (!thought || typeof thought.label !== "string") return;
 
-        source.connect(analyser);
-        source.connect(processor);
-        processor.connect(audioCtx.destination);
+  $("animal").textContent = thought.label;
+  $("description").textContent = `${thought.description} · [${thought.threat}]`;
 
-        startBtn.disabled = true;
-        stopBtn.disabled = false;
-        renderLoop();
+  $("confidence").textContent =
+    thought.confidence !== null ? thought.confidence.toFixed(1) + "%" : "--";
+  $("direction").textContent = thought.direction || "--";
+  $("distance").textContent =
+    thought.distance_m !== null ? thought.distance_m.toFixed(1) + " m" : "--";
 
-        apiTimer = setInterval(async () => {
-          const url = endpointEl.value.trim();
-          if (!url || !chunks.length) return;
-          const total = chunks.reduce((a, b) => a + b.length, 0);
-          const merged = new Float32Array(total);
-          let off = 0;
-          for (const c of chunks) { merged.set(c, off); off += c.length; }
-          chunks = [];
+  if (thought.image_url) showImage(thought.image_url);
+  else $("thumbWrap").textContent = "🐾";
 
-          try {
-            const r = await fetch(url, {
-              method: "POST",
-              headers: { "Content-Type": "application/octet-stream", "X-Sample-Rate": "16000" },
-              body: merged.buffer
-            });
-            const data = await r.json();
-            labelText.textContent = data.label || "অজানা শব্দ";
-            metaText.textContent = `Confidence: ${data.confidence ?? "—"} | ${data.direction ?? "দিক অজানা"}`;
-            if (data.image_url) {
-              thumbBox.innerHTML = `<img src="${data.image_url}" class="thumb" style="border:0;" />`;
-            }
-          } catch (e) {
-            metaText.textContent = "API ত্রুটি: " + e.message;
-          }
-        }, 2000);
-      } catch (err) {
-        labelText.textContent = "মাইক্রোফোন অনুমতি প্রয়োজন";
-        metaText.textContent = err.message;
+  lastDetection = Date.now();
+}
+
+async function askBrainLLM(thought) {
+  if (!brainURL || brainBusy || !running) return;
+  brainBusy = true;
+
+  try {
+    const res = await fetch(brainURL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        current: thought,
+        history: aiBrain.history.slice(0, 8),
+        timestamp: new Date().toISOString()
+      })
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (running && typeof data?.summary === "string") {
+      $("message").textContent = "AI Brain: " + data.summary;
+    }
+  } catch (_) {
+    // Brain LLM ব্যর্থ হলেও মূল ডিটেকশন চলবে
+  } finally {
+    brainBusy = false;
+  }
+}
+
+function resampleTo16k(input, sourceRate) {
+  if (sourceRate === TARGET_RATE) return input;
+  if (sourceRate <= 0) return new Float32Array(0);
+
+  const ratio = sourceRate / TARGET_RATE;
+  const outputLength = Math.max(1, Math.round(input.length / ratio));
+  const output = new Float32Array(outputLength);
+
+  for (let i = 0; i < outputLength; i++) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const a = input[idx] ?? 0;
+    const b = input[Math.min(input.length - 1, idx + 1)] ?? a;
+    output[i] = a + (b - a) * frac;
+  }
+
+  return output;
+}
+
+function mergeAudio() {
+  if (!bufferedSamples) return null;
+  const merged = new Float32Array(bufferedSamples);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.length;
+  }
+  chunks = [];
+  bufferedSamples = 0;
+  return merged;
+}
+
+async function sendAudio(audio) {
+  if (apiBusy || !running || !apiURL) return;
+
+  apiBusy = true;
+  abortController = new AbortController();
+  const timeout = setTimeout(() => abortController?.abort(), API_TIMEOUT);
+
+  try {
+    const pcm = resampleTo16k(audio, sampleRate);
+
+    const response = await fetch(apiURL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "X-Sample-Rate": String(TARGET_RATE),
+        "X-Audio-Format": "float32-le",
+        "X-Channels": "1"
+      },
+      body: pcm.buffer,
+      signal: abortController.signal
+    });
+
+    if (!response.ok) throw new Error("Server HTTP " + response.status);
+    const data = await response.json();
+
+    if (running) {
+      const thought = aiBrain.assess(data, lastDb, lastPeakHz);
+      aiBrain.record(thought);
+      showResult(thought);
+      $("status").textContent = `AI ${thought.threat}`;
+      $("message").textContent = thought.advice;
+      askBrainLLM(thought);
+    }
+  } catch (error) {
+    if (running) {
+      $("status").textContent = "API ERROR";
+      $("description").textContent =
+        error.name === "AbortError"
+          ? "API Timeout — Server সাড়া দিচ্ছে না"
+          : error.message;
+    }
+  } finally {
+    clearTimeout(timeout);
+    abortController = null;
+    apiBusy = false;
+  }
+}
+
+async function start() {
+  if (running) return;
+
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error("HTTPS ও Microphone API প্রয়োজন");
+    }
+
+    $("message").textContent = "Microphone চালু হচ্ছে...";
+
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false
       }
     });
 
-    stopBtn.addEventListener("click", () => {
-      cancelAnimationFrame(rafId);
-      clearInterval(apiTimer);
-      if (processor) processor.disconnect();
-      if (audioCtx) audioCtx.close();
-      if (stream) stream.getTracks().forEach((t) => t.stop());
-      chunks = [];
-      dbText.textContent = "-∞ dB";
-      drawIdle();
-      startBtn.disabled = false;
-      stopBtn.disabled = true;
-      labelText.textContent = "বন্ধ করা হয়েছে";
-    });
-  </script>
-</body>
-</html>
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) throw new Error("AudioContext সমর্থিত নয়");
+
+    audioCtx = new AC();
+    await audioCtx.resume();
+    sampleRate = audioCtx.sampleRate;
+
+    analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 2048;
+    analyser.smoothingTimeConstant = 0.75;
+
+    source = audioCtx.createMediaStreamSource(stream);
+    processor = audioCtx.createScriptProcessor(4096, 1, 1);
+    silentGain = audioCtx.createGain();
+    silentGain.gain.value = 0;
+
+    const maxBufferSamples = sampleRate * 8;
+
+    processor.onaudioprocess = event => {
+      if (!running || !apiURL) return;
+      const input = new Float32Array(event.inputBuffer.getChannelData(0));
+      chunks.push(input);
+      bufferedSamples += input.length;
+
+      while (bufferedSamples > maxBufferSamples && chunks.length) {
+        const dropped = chunks.shift();
+        bufferedSamples -= dropped.length;
+      }
+    };
+
+    source.connect(analyser);
+    source.connect(processor);
+    processor.connect(silentGain);
+    silentGain.connect(audioCtx.destination);
+
+    running = true;
+    $("startBtn").disabled = true;
+    $("stopBtn").disabled = false;
+    $("mic").textContent = "ON";
+    $("status").textContent = "LISTENING";
+    $("message").textContent = "Microphone সক্রিয়। NOVA AI Brain প্রস্তুত।";
+
+    startRadar();
+    render();
+
+    apiTimer = setInterval(async () => {
+      if (!running || !apiURL || apiBusy) return;
+      if (lastDb < SILENCE_DB) {
+        chunks = [];
+        bufferedSamples = 0;
+        return;
+      }
+      const audio = mergeAudio();
+      if (audio) await sendAudio(audio);
+    }, 2000);
+  } catch (error) {
+    $("animal").textContent = "Microphone Error";
+    $("description").textContent = error.message;
+    stop();
+  }
+}
+
+function stop() {
+  running = false;
+  clearInterval(apiTimer);
+  cancelAnimationFrame(raf);
+  cancelAnimationFrame(radarRAF);
+
+  if (abortController) {
+    abortController.abort();
+    abortController = null;
+  }
+
+  if (processor) {
+    processor.onaudioprocess = null;
+    processor.disconnect();
+  }
+  if (source) source.disconnect();
+  if (silentGain) silentGain.disconnect();
+  if (stream) stream.getTracks().forEach(track => track.stop());
+
+  if (audioCtx) {
+    const old = audioCtx;
+    audioCtx = null;
+    old.close().catch(() => {});
+  }
+
+  stream = null;
+  source = null;
+  processor = null;
+  silentGain = null;
+  analyser = null;
+  chunks = [];
+  bufferedSamples = 0;
+  lastDb = -100;
+
+  $("startBtn").disabled = false;
+  $("stopBtn").disabled = true;
+  $("mic").textContent = "OFF";
+  $("status").textContent = "READY";
+  $("db").textContent = "-- dBFS";
+  $("freq").textContent = "-- Hz";
+  $("message").textContent = "Detection stopped.";
+
+  clearWave();
+  drawRadar();
+}
+
+$("startBtn").addEventListener("click", start);
+$("stopBtn").addEventListener("click", stop);
+
+function loadSavedUrl(key, targetEl, setter) {
+  try {
+    const saved = localStorage.getItem(key);
+    if (!saved) return;
+    const url = new URL(saved);
+    if (url.protocol === "https:") {
+      setter(url.href);
+      if (targetEl) targetEl.value = url.href;
+    }
+  } catch (_) {}
+}
+
+loadSavedUrl(STORAGE_KEY, $("api"), v => { apiURL = v; });
+loadSavedUrl(BRAIN_STORAGE_KEY, $("brainApi"), v => { brainURL = v; });
+
+$("save").addEventListener("click", () => {
+  const value = $("api").value.trim();
+  if (!value) {
+    apiURL = "";
+    chunks = [];
+    bufferedSamples = 0;
+    try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+    $("message").textContent = "API URL মুছে ফেলা হয়েছে।";
+    return;
+  }
+
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:") throw new Error("HTTPS URL ব্যবহার করুন");
+    apiURL = url.href;
+    try { localStorage.setItem(STORAGE_KEY, apiURL); } catch (_) {}
+    chunks = [];
+    bufferedSamples = 0;
+    $("message").textContent = "API URL সংরক্ষিত হয়েছে।";
+  } catch (error) {
+    $("message").textContent = "ত্রুটি: " + error.message;
+  }
+});
+
+if ($("saveBrain")) {
+  $("saveBrain").addEventListener("click", () => {
+    const value = $("brainApi").value.trim();
+    if (!value) {
+      brainURL = "";
+      try { localStorage.removeItem(BRAIN_STORAGE_KEY); } catch (_) {}
+      $("message").textContent = "AI Brain URL মুছে ফেলা হয়েছে।";
+      return;
+    }
+
+    try {
+      const url = new URL(value);
+      if (url.protocol !== "https:") throw new Error("HTTPS URL ব্যবহার করুন");
+      brainURL = url.href;
+      try { localStorage.setItem(BRAIN_STORAGE_KEY, brainURL); } catch (_) {}
+      $("message").textContent = "AI Brain URL সংরক্ষিত হয়েছে।";
+    } catch (error) {
+      $("message").textContent = "ত্রুটি: " + error.message;
+    }
+  });
+}
+
+window.addEventListener("pagehide", stop);
